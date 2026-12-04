@@ -81,7 +81,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
   if (protocol.length > 2_097_152) throw new Error('COMMAND_TOO_LARGE');
   return new Promise((resolveResult, reject) => {
     const child = spawn(helper(options.helperPath), [...(guarded ? ['--guarded'] : []), ...(options.onStarted ? ['--report-start'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeCommandEnvironment() });
-    const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false;
+    const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false; let stoppedAtLimit = false;
     const cancel = () => { child.stdin.end(); };
     // A stalled verifier must not hold file locks indefinitely, even before launch.
     const admissionTimer = guarded ? setTimeout(() => { admissionTimedOut = true; cancel(); }, Math.min(admissionMs, request.timeoutMs)) : undefined;
@@ -90,7 +90,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
     child.stdout.on('data', (chunk: Buffer) => {
       const keep = Math.min(chunk.length, request.maxOutputBytes - size);
       if (keep > 0) { chunks.push(chunk.subarray(0, keep)); size += keep; }
-      if (keep < chunk.length) { truncated = true; if (options.stopOnOutputLimit) cancel(); }
+      if (keep < chunk.length) { truncated = true; if (options.stopOnOutputLimit) { stoppedAtLimit = true; cancel(); } }
     });
     child.stderr.on('data', (bytes: Buffer) => {
       metadataBytes += bytes.length;
@@ -131,7 +131,9 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
         if (invalidMetadata) throw new Error('INVALID_NATIVE_RESPONSE');
         const result: unknown = JSON.parse(metadata.trim());
         if (result && typeof result === 'object' && 'status' in result && result.status === 'exited' && 'code' in result && typeof result.code === 'number' && 'cancelled' in result && typeof result.cancelled === 'boolean' && 'timedOut' in result && typeof result.timedOut === 'boolean') {
-          resolveResult({ ...base, status: 'exited', code: result.code, cancelled: result.cancelled, timedOut: result.timedOut }); return;
+          // The helper reports any end of its control pipe as cancelled (native/host.cpp:156). `cancelled` is the caller's
+          // signal: a stop this function made at the output limit is a truncation, unless the caller also cancelled.
+          resolveResult({ ...base, status: 'exited', code: result.code, cancelled: result.cancelled && (!stoppedAtLimit || signal?.aborted === true), timedOut: result.timedOut }); return;
         }
         if (result && typeof result === 'object' && 'status' in result && result.status === 'failed') { resolveResult({ ...base, status: 'failed' }); return; }
       } catch { /* A dead helper has no trustworthy terminal state. */ }
