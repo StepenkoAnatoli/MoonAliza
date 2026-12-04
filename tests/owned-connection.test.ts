@@ -6,10 +6,12 @@ import { createConnection, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawnOwned, safeCommandEnvironment, inspectOwnedConnection, type OwnedIdentity } from '../src/tools/commands';
 
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
+
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'moonaliza-owned-http-')); const file = join(directory, 'ready.json'); const body = join(directory, 'body');
   const stop = new AbortController(); let identity: OwnedIdentity | undefined;
-  const result = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/http-owner.mjs'), file, body], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 10000, maxOutputBytes: 4096 }, stop.signal, { onStarted: value => { identity = value; } });
+  const result = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/http-owner.mjs'), file, body], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 10000, maxOutputBytes: 4096 }, stop.signal, { helperPath, onStarted: value => { identity = value; } });
   // The directory is deleted even when the owned process fails; that failure is still reported.
   const close = async () => {
     stop.abort(); let failure: unknown;
@@ -40,10 +42,10 @@ test('native socket ownership binds both the established tuple and process creat
   const f = await fixture(); const socket = await connect(f.info.port);
   try {
     expect(f.identity()).toBeDefined(); const owner = f.identity()!;
-    expect(await inspectOwnedConnection(owner, f.info.port, socket.localPort!)).toBe(true);
-    expect(await inspectOwnedConnection({ ...owner, createdAt: '1' }, f.info.port, socket.localPort!)).toBe(false);
-    expect(await inspectOwnedConnection({ ...owner, pid: process.pid }, f.info.port, socket.localPort!)).toBe(false);
-    expect(await inspectOwnedConnection(owner, f.info.port, f.info.port)).toBe(false);
+    expect(await inspectOwnedConnection(owner, f.info.port, socket.localPort!, { helperPath })).toBe(true);
+    expect(await inspectOwnedConnection({ ...owner, createdAt: '1' }, f.info.port, socket.localPort!, { helperPath })).toBe(false);
+    expect(await inspectOwnedConnection({ ...owner, pid: process.pid }, f.info.port, socket.localPort!, { helperPath })).toBe(false);
+    expect(await inspectOwnedConnection(owner, f.info.port, f.info.port, { helperPath })).toBe(false);
   } finally { socket.destroy(); await f.close(); }
 });
 
@@ -51,6 +53,6 @@ test('a stopped owner can never authenticate a later connection', async () => {
   const f = await fixture(); const socket = await connect(f.info.port);
   try {
     expect(f.identity()).toBeDefined(); f.stop.abort(); await f.result;
-    expect(await inspectOwnedConnection(f.identity()!, f.info.port, socket.localPort ?? 1)).toBe(false);
+    expect(await inspectOwnedConnection(f.identity()!, f.info.port, socket.localPort ?? 1, { helperPath })).toBe(false);
   } finally { socket.destroy(); await f.close(); }
 });

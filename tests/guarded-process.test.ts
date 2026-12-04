@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnOwned, safeCommandEnvironment } from '../src/tools/commands';
 
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
 const roots: string[] = [];
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'moonaliza-guard-')); roots.push(root);
@@ -17,7 +18,7 @@ const request = (cwd: string, args: string[]) => ({ executable: process.execPath
 test('guarded admission locks the exact file and its directory before verification and execution', async () => {
   const { root, folder, file } = await fixture(); let checked = false;
   const result = await spawnOwned(request(root, ['-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', file]), undefined, {
-    readLocks: [file, process.execPath],
+    helperPath, readLocks: [file, process.execPath],
     beforeStart: async () => {
       checked = true;
       expect(await readFile(file, 'utf8')).toBe('verified bytes');
@@ -32,7 +33,7 @@ test('guarded admission locks the exact file and its directory before verificati
 test('failed byte verification never launches a child and releases all locks', async () => {
   const { root, file } = await fixture(); const marker = join(root, 'started');
   await expect(spawnOwned(request(root, ['-e', 'require("fs").writeFileSync(process.argv[1],"started")', marker]), undefined, {
-    readLocks: [file], beforeStart: async () => { throw new Error('DIGEST_MISMATCH'); },
+    helperPath, readLocks: [file], beforeStart: async () => { throw new Error('DIGEST_MISMATCH'); },
   })).rejects.toThrow('DIGEST_MISMATCH');
   await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' }); await writeFile(file, 'unlocked');
 });
@@ -40,21 +41,21 @@ test('failed byte verification never launches a child and releases all locks', a
 test('Stop during guarded admission prevents launch and releases its locks', async () => {
   const { root, file } = await fixture(); const marker = join(root, 'started'); const controller = new AbortController();
   const result = await spawnOwned(request(root, ['-e', 'require("fs").writeFileSync(process.argv[1],"started")', marker]), controller.signal, {
-    readLocks: [file], beforeStart: async () => { controller.abort(); },
+    helperPath, readLocks: [file], beforeStart: async () => { controller.abort(); },
   });
   expect(result.cancelled).toBe(true); await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' }); await writeFile(file, 'unlocked');
 });
 
 test('an opted-in output bound stops the owned process rather than waiting for its timeout', async () => {
   const { root } = await fixture();
-  const result = await spawnOwned({ ...request(root, ['-e', 'setInterval(()=>process.stdout.write("x".repeat(4096)),1)']), maxOutputBytes: 128 }, undefined, { stopOnOutputLimit: true });
+  const result = await spawnOwned({ ...request(root, ['-e', 'setInterval(()=>process.stdout.write("x".repeat(4096)),1)']), maxOutputBytes: 128 }, undefined, { helperPath, stopOnOutputLimit: true });
   expect(result).toMatchObject({ status: 'exited', truncated: true, cancelled: true, timedOut: false }); expect(Buffer.byteLength(result.output)).toBe(128);
 });
 
 test('a stalled admission has a deadline and releases the file without launching', async () => {
   const { root, file } = await fixture(); const marker = join(root, 'started');
   const result = await spawnOwned({ ...request(root, ['-e', 'require("fs").writeFileSync(process.argv[1],"started")', marker]), timeoutMs: 500 }, undefined, {
-    readLocks: [file], beforeStart: () => new Promise(() => {}),
+    helperPath, readLocks: [file], beforeStart: () => new Promise(() => {}),
   });
   expect(result.timedOut).toBe(true); await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' }); await writeFile(file, 'unlocked');
 });
@@ -66,13 +67,13 @@ test('guards refuse linked leaves, junction ancestors and directory-as-file guar
   const regular = join(root, 'regular'); await writeFile(regular, 'unlinked');
   for (const locks of [[hardlink], [join(alias, 'input.txt')], [regular, root]]) {
     let admitted = false;
-    const result = await spawnOwned(request(root, ['-e', 'process.exit(0)']), undefined, { readLocks: locks, beforeStart: async () => { admitted = true; } });
+    const result = await spawnOwned(request(root, ['-e', 'process.exit(0)']), undefined, { helperPath, readLocks: locks, beforeStart: async () => { admitted = true; } });
     expect(admitted).toBe(false); expect(result.status).toBe('failed');
   }
 });
 
 test('guarded execution still reports its owned process identity', async () => {
   const { root, file } = await fixture(); let pid = 0;
-  const result = await spawnOwned(request(root, ['-e', 'console.log(process.pid)']), undefined, { readLocks: [file], beforeStart: async () => {}, onStarted: identity => { pid = identity.pid; } });
+  const result = await spawnOwned(request(root, ['-e', 'console.log(process.pid)']), undefined, { helperPath, readLocks: [file], beforeStart: async () => {}, onStarted: identity => { pid = identity.pid; } });
   expect(result.status).toBe('exited'); expect(Number(result.output.trim())).toBe(pid); expect(pid).toBeGreaterThan(0);
 });

@@ -1,14 +1,14 @@
 import { expect, test } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ownedHttpFixture } from './fixtures/owned-http';
+import { helperPath, ownedHttpFixture } from './fixtures/owned-http';
 import { ownedLoopbackFetcher } from '../src/models/owned-transport';
 
 test('sends a bounded request only through a connection authenticated to its process instance', async () => {
   const f = await ownedHttpFixture();
   try {
     let checked = 0;
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => { checked++; } });
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => { checked++; } });
     const response = await fetcher(`http://127.0.0.1:${f.info.port}/api/chat`, { method: 'POST', body: 'private project text' });
     expect(await response.json()).toEqual({ version: 'fixture', received: 'private project text' });
     expect(await readFile(f.body, 'utf8')).toBe('private project text'); expect(checked).toBeGreaterThanOrEqual(2);
@@ -18,7 +18,7 @@ test('sends a bounded request only through a connection authenticated to its pro
 test('an unrelated process instance receives no HTTP headers or prompt bytes', async () => {
   const f = await ownedHttpFixture();
   try {
-    const fetcher = ownedLoopbackFetcher({ ...f.identity, createdAt: '1' }, f.info.port, { assertCurrent: () => {} });
+    const fetcher = ownedLoopbackFetcher({ ...f.identity, createdAt: '1' }, f.info.port, { helperPath, assertCurrent: () => {} });
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/chat`, { method: 'POST', body: 'private' })).rejects.toThrow('RUNTIME_OWNERSHIP');
     expect(await readFile(f.wire, 'utf8')).toBe('');
   } finally { await f.close(); }
@@ -28,7 +28,7 @@ test('a lease revoked during connection verification prevents all HTTP bytes', a
   const f = await ownedHttpFixture();
   try {
     let checks = 0;
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => { if (++checks > 1) throw new Error('STALE_LEASE'); } });
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => { if (++checks > 1) throw new Error('STALE_LEASE'); } });
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/chat`, { method: 'POST', body: 'private' })).rejects.toThrow('STALE_LEASE');
     expect(await readFile(f.wire, 'utf8')).toBe('');
   } finally { await f.close(); }
@@ -37,7 +37,7 @@ test('a lease revoked during connection verification prevents all HTTP bytes', a
 test('rejects other destinations, management routes and credential headers before connecting', async () => {
   const f = await ownedHttpFixture();
   try {
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => {} });
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => {} });
     const base = `http://127.0.0.1:${f.info.port}`;
     for (const [url, init] of [
       ['http://127.0.0.1:1/api/chat', { method: 'POST' }], [`${base}/api/pull`, { method: 'POST' }],
@@ -51,7 +51,7 @@ test('rejects other destinations, management routes and credential headers befor
 test('redirects are rejected and oversized chunked responses are bounded', async () => {
   const f = await ownedHttpFixture();
   try {
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => {} });
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => {} });
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/tags`, { method: 'GET' })).rejects.toThrow('RUNTIME_REDIRECT');
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/chat`, { method: 'POST', body: 'oversize' })).rejects.toThrow('PROVIDER_RESPONSE_TOO_LARGE');
   } finally { await f.close(); }
@@ -60,7 +60,7 @@ test('redirects are rejected and oversized chunked responses are bounded', async
 test('cancellation terminates a pending response, and an already aborted request sends nothing', async () => {
   const f = await ownedHttpFixture();
   try {
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => {} }); const stop = new AbortController(); stop.abort();
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => {} }); const stop = new AbortController(); stop.abort();
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/chat`, { method: 'POST', body: 'private', signal: stop.signal })).rejects.toThrow();
     expect(await readFile(f.wire, 'utf8')).toBe('');
     const pendingStop = new AbortController();
@@ -74,7 +74,7 @@ test('cancellation terminates a pending response, and an already aborted request
 test('cancellation during connection proof retains an abort classification for bounded startup retries', async () => {
   const f = await ownedHttpFixture(); const stop = new AbortController();
   try {
-    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { assertCurrent: () => { queueMicrotask(() => stop.abort()); } });
+    const fetcher = ownedLoopbackFetcher(f.identity, f.info.port, { helperPath, assertCurrent: () => { queueMicrotask(() => stop.abort()); } });
     await expect(fetcher(`http://127.0.0.1:${f.info.port}/api/version`, { signal: stop.signal })).rejects.toMatchObject({ name: 'AbortError' });
     expect(await readFile(f.wire, 'utf8')).toBe('');
   } finally { await f.close(); }

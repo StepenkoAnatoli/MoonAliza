@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { InferenceLease } from '../engine/scheduler';
 import { readBoundedJson, type Fetcher } from '../main/inference';
-import { safeCommandEnvironment, spawnOwned, type OwnedIdentity, type OwnedResult } from '../tools/commands';
+import { nativeHelper, safeCommandEnvironment, spawnOwned, type OwnedIdentity, type OwnedResult } from '../tools/commands';
 import { hashFile, privateDirectory, safeArtifactPath } from './artifact-files';
 import { ownedLoopbackFetcher } from './owned-transport';
 import { clearModelMetadata } from './model-store';
@@ -55,7 +55,8 @@ export async function runtimeJson(session: ManagedOllamaSession, path: string, i
 export class ManagedOllamaRuntime {
   private current?: { stop: AbortController; result?: Promise<OwnedResult>; helperSpawned: boolean; exited: boolean; prepared: Promise<void> };
   private fault?: Error;
-  constructor(private readonly helperPath?: string) {}
+  /** `helperPath` is the app's own native helper (absolute); there is no working-directory default. */
+  constructor(private readonly helperPath: string) { nativeHelper(helperPath); }
 
   async start(input: RuntimeInstallation, lease: InferenceLease): Promise<ManagedOllamaSession> {
     lease.assertCurrent(); if (this.fault) throw this.fault; if (this.current) throw new Error('RUNTIME_BUSY');

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { downloadArtifact } from '../src/models/download';
@@ -34,7 +35,9 @@ const root = await privateDirectory('.build/managed-artifact-check'); const cach
 const scratch = join(root, `model-check-${randomUUID()}`); await mkdir(scratch);
 const modelsDirectory = join(scratch, 'models'), homeDirectory = join(scratch, 'home');
 const report: Record<string, unknown> = { checkedAt: new Date().toISOString(), version: '0.34.4', archiveSha256: archive.sha256, manifest, blobs, inferencePerformed: false, modelQualification: 'not-performed', activationPerformed: false };
-const owner = new ManagedOllamaRuntime(); let terminal: OwnedResult | undefined; let port: number | undefined;
+// This checkout's own helper (npm run native:build), never one found through the working directory.
+const helperPath = fileURLToPath(new URL('../.build/native/MoonAlizaHost.exe', import.meta.url));
+const owner = new ManagedOllamaRuntime(helperPath); let terminal: OwnedResult | undefined; let port: number | undefined;
 const scheduler = new InferenceScheduler({ stopRuntime: async () => { const result = await owner.stop(); if (result) { terminal = result; assert.equal(result.status, 'exited'); } } });
 const started = Date.now();
 async function released(port: number) {
@@ -67,7 +70,7 @@ try {
   const powershell = join(process.env.SystemRoot ?? 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
   const signature = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', '$s = Get-AuthenticodeSignature -LiteralPath $env:MOONALIZA_CANDIDATE_EXE; [pscustomobject]@{status=$s.Status.ToString();subject=$s.SignerCertificate.Subject} | ConvertTo-Json -Compress'], { windowsHide: true, env: { ...safeCommandEnvironment(), MOONALIZA_CANDIDATE_EXE: join(directory, 'ollama.exe') }, timeout: 20000 });
   const signer = JSON.parse(signature.stdout); assert.equal(signer.status, 'Valid'); assert.match(signer.subject, /(?:^|, )O=Ollama Inc\.(?:,|$)/); report.authenticode = signer;
-  const hardware = await probeHardware({ runtimeIdentity: archive.sha256 });
+  const hardware = await probeHardware({ helperPath, runtimeIdentity: archive.sha256 });
   report.hardware = hardware.hardware ? { totalRamBytes: hardware.hardware.totalRamBytes, availableRamBytes: hardware.hardware.availableRamBytes, adapters: hardware.hardware.adapters } : null;
   const check = scheduler.run(async lease => {
     const at = Date.now(); const session = await owner.start({ directory, executable: 'ollama.exe', version: '0.34.4', files, homeDirectory, modelsDirectory }, lease);

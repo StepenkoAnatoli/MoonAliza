@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { inspectProjectPath, quoteWindowsArg, safeCommandEnvironment, spawnOwned } from '../src/tools/commands';
 
 const fixture = resolve('tests/fixtures/processes/tree.mjs');
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
 const directories: string[] = [];
 const request = (args: string[], extra: Record<string, unknown> = {}) => ({
   executable: process.execPath, args, cwd: process.cwd(), env: safeCommandEnvironment(), timeoutMs: 10000, maxOutputBytes: 8192, ...extra
@@ -34,12 +35,12 @@ test('environment allowlist excludes secrets and engine tuning', () => {
 });
 test('real process returns arguments, supplied environment, cwd, EOF stdin and nonzero exit', async () => {
   const args = ['hello world', 'a"b', 'x y\\', '', 'שלום'];
-  const result = await spawnOwned(request(['-e', 'process.stdin.resume();process.stdin.on("end",()=>{console.log(JSON.stringify({args:process.argv.slice(1),cwd:process.cwd(),value:process.env.VISIBLE,secret:process.env.OPENAI_API_KEY??null}));process.exitCode=7})', '--', ...args], { env: { ...safeCommandEnvironment(), VISIBLE: 'yes' } }));
+  const result = await spawnOwned(request(['-e', 'process.stdin.resume();process.stdin.on("end",()=>{console.log(JSON.stringify({args:process.argv.slice(1),cwd:process.cwd(),value:process.env.VISIBLE,secret:process.env.OPENAI_API_KEY??null}));process.exitCode=7})', '--', ...args], { env: { ...safeCommandEnvironment(), VISIBLE: 'yes' } }), undefined, { helperPath });
   expect(result.status).toBe('exited'); expect(result.code).toBe(7);
   expect(JSON.parse(result.output)).toEqual({ args, cwd: process.cwd(), value: 'yes', secret: null });
 });
 test('output cap continues draining a multi-megabyte real stream without deadlock', async () => {
-  const result = await spawnOwned(request(['-e', 'for(let i=0;i<4096;i++)process.stdout.write("x".repeat(1024));'], { maxOutputBytes: 1000 }));
+  const result = await spawnOwned(request(['-e', 'for(let i=0;i<4096;i++)process.stdout.write("x".repeat(1024));'], { maxOutputBytes: 1000 }), undefined, { helperPath });
   expect(result.status).toBe('exited'); expect(result.code).toBe(0); expect(result.truncated).toBe(true); expect(Buffer.byteLength(result.output)).toBe(1000);
 });
 test('cancel waits for child and grandchild death and preserves an unrelated process', async () => {
@@ -48,7 +49,7 @@ test('cancel waits for child and grandchild death and preserves an unrelated pro
   const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { windowsHide: true, stdio: 'ignore' });
   try {
     const controller = new AbortController();
-    const pending = spawnOwned(request([fixture, file]), controller.signal);
+    const pending = spawnOwned(request([fixture, file]), controller.signal, { helperPath });
     const pids = await pidFile(file); controller.abort();
     const result = await pending;
     expect(result.status).toBe('exited'); expect(result.cancelled).toBe(true); expect(result.code).not.toBeNull();
@@ -56,11 +57,11 @@ test('cancel waits for child and grandchild death and preserves an unrelated pro
   } finally { unrelated.kill(); }
 });
 test('timeout confirms owned tree exit', async () => {
-  const result = await spawnOwned(request(['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 150 }));
+  const result = await spawnOwned(request(['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 150 }), undefined, { helperPath });
   expect(result.status).toBe('exited'); expect(result.timedOut).toBe(true); expect(result.code).not.toBeNull();
 });
 test('helper death produces unknown and preserves output', async () => {
-  const result = await spawnOwned(request(['-e', 'console.log("before death");setTimeout(()=>process.kill(process.ppid),100);setInterval(()=>{},1000)']));
+  const result = await spawnOwned(request(['-e', 'console.log("before death");setTimeout(()=>process.kill(process.ppid),100);setInterval(()=>{},1000)']), undefined, { helperPath });
   expect(result.status).toBe('unknown'); expect(result.code).toBeNull(); expect(result.output).toContain('before death');
 });
 test('controlling engine death closes the pipe and kills owned descendants', async () => {
@@ -70,10 +71,10 @@ test('controlling engine death closes the pipe and kills owned descendants', asy
   try { const pids = await pidFile(file); engine.kill(); await assertDead(pids); } finally { engine.kill(); }
 });
 test('rejects implicit cmd and inherited engine tuning', async () => {
-  await expect(spawnOwned(request([], { executable: 'C:\\test.cmd' }))).rejects.toThrow(/BATCH_REQUIRES_EXPLICIT_SHELL/);
-  await expect(spawnOwned(request([], { env: { NODE_OPTIONS: '--inspect' } }))).rejects.toThrow(/FORBIDDEN_COMMAND_ENV/);
+  await expect(spawnOwned(request([], { executable: 'C:\\test.cmd' }), undefined, { helperPath })).rejects.toThrow(/BATCH_REQUIRES_EXPLICIT_SHELL/);
+  await expect(spawnOwned(request([], { env: { NODE_OPTIONS: '--inspect' } }), undefined, { helperPath })).rejects.toThrow(/FORBIDDEN_COMMAND_ENV/);
 });
 test('native path inspection resolves the real directory on its fixed volume', async () => {
-  const result = await inspectProjectPath(process.cwd());
+  const result = await inspectProjectPath(process.cwd(), { helperPath });
   expect(result.rootPath.toLowerCase()).toBe(process.cwd().toLowerCase()); expect(result.localFixed).toBe(true);
 });

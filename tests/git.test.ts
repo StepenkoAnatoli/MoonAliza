@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { buildGitCommand } from '../src/tools/git';
 import { findCommand } from '../src/main/commands';
 import { spawnOwned } from '../src/tools/commands';
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 async function fixture() {
@@ -16,7 +17,7 @@ async function fixture() {
   await writeFile(join(root, 'hello.txt'), 'before\n'); await writeFile(join(root, '.env'), 'PRIVATE=before\n');
   run('add', '.'); run('-c', 'commit.gpgsign=false', 'commit', '-m', 'Initial fixture');
   await writeFile(join(root, 'hello.txt'), 'after\n'); await writeFile(join(root, '.env'), 'PRIVATE=after\n');
-  return { root, git, run, inspect: async (name: string, input: unknown = {}) => spawnOwned(await buildGitCommand(git, root, name, input)) };
+  return { root, git, run, inspect: async (name: string, input: unknown = {}) => spawnOwned(await buildGitCommand(git, root, name, input), undefined, { helperPath }) };
 }
 test('fixed status, per-file diff and bounded log inspect a real repository without updating index', async () => {
   const f = await fixture(); const before = await readFile(join(f.root, '.git', 'index'));

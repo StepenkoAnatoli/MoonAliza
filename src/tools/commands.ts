@@ -7,10 +7,10 @@ export interface OwnedCommand { executable: string; args: string[]; cwd: string;
 export interface OwnedResult { status: 'exited' | 'unknown' | 'failed'; code: number | null; output: string; truncated: boolean; cancelled: boolean; timedOut: boolean }
 export interface OwnedIdentity { pid: number; createdAt: string }
 export const OwnedIdentitySchema = z.object({ pid: z.number().int().min(1).max(0xffffffff), createdAt: z.string().regex(/^[1-9][0-9]{0,19}$/).refine(value => BigInt(value) <= 0xffffffffffffffffn) }).strict();
-export async function inspectOwnedConnection(identity: OwnedIdentity, serverPort: number, clientPort: number, options: { helperPath?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+export async function inspectOwnedConnection(identity: OwnedIdentity, serverPort: number, clientPort: number, options: { helperPath: string; signal?: AbortSignal }): Promise<boolean> {
   const owner = OwnedIdentitySchema.parse(identity);
   if (![serverPort, clientPort].every(port => Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error('INVALID_CONNECTION');
-  const { stdout } = await promisify(execFile)(helper(options.helperPath), ['--inspect-connection', String(owner.pid), owner.createdAt, String(serverPort), String(clientPort)], { windowsHide: true, timeout: 5000, maxBuffer: 4096, env: safeCommandEnvironment(), signal: options.signal });
+  const { stdout } = await promisify(execFile)(nativeHelper(options.helperPath), ['--inspect-connection', String(owner.pid), owner.createdAt, String(serverPort), String(clientPort)], { windowsHide: true, timeout: 5000, maxBuffer: 4096, env: safeCommandEnvironment(), signal: options.signal });
   return z.object({ owned: z.boolean() }).strict().parse(JSON.parse(stdout)).owned;
 }
 const allowedEnvironment = new Set(['systemroot', 'windir', 'path', 'pathext', 'temp', 'tmp', 'userprofile', 'localappdata', 'appdata', 'comspec', 'programfiles', 'programfiles(x86)', 'programdata', 'homedrive', 'homepath', 'systemdrive']);
@@ -26,16 +26,25 @@ function field(value: string): Buffer {
   const bytes = Buffer.from(value, 'utf16le'); if (bytes.length > 262144) throw new Error('COMMAND_TOO_LARGE');
   const length = Buffer.alloc(4); length.writeUInt32LE(bytes.length); return Buffer.concat([length, bytes]);
 }
-const helper = (override?: string) => override ?? resolve('.build/native/MoonAlizaHost.exe');
+/**
+ * The native helper's path, which every caller supplies (main derives it from the app or resources path). There is no
+ * default: one resolved against the working directory would let a binary planted there answer ownership proofs and
+ * Stop confirmations. A relative path would resolve the same way, so it is refused too.
+ */
+export function nativeHelper(path: string): string {
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new Error('INVALID_HELPER_PATH');
+  return path;
+}
 
-export async function inspectProjectPath(path: string, options: { helperPath?: string } = {}): Promise<{ rootPath: string; localFixed: boolean }> {
-  const { stdout } = await promisify(execFile)(helper(options.helperPath), ['--inspect-path', path], { windowsHide: true, timeout: 10_000, maxBuffer: 262144, env: safeCommandEnvironment() });
+export async function inspectProjectPath(path: string, options: { helperPath: string }): Promise<{ rootPath: string; localFixed: boolean }> {
+  const { stdout } = await promisify(execFile)(nativeHelper(options.helperPath), ['--inspect-path', path], { windowsHide: true, timeout: 10_000, maxBuffer: 262144, env: safeCommandEnvironment() });
   const result: unknown = JSON.parse(stdout);
   if (!result || typeof result !== 'object' || !('rootPath' in result) || typeof result.rootPath !== 'string' || !('localFixed' in result) || typeof result.localFixed !== 'boolean') throw new Error('INVALID_NATIVE_RESPONSE');
   return { rootPath: result.rootPath, localFixed: result.localFixed };
 }
 
 export interface OwnedOptions {
+  /** Required by spawnOwned (see nativeHelper); a substitute runner may take options without it. */
   helperPath?: string;
   onStarted?: (identity: OwnedIdentity) => void;
   /**
@@ -63,10 +72,11 @@ export function assertOwnedCommand(request: OwnedCommand): void {
     if (!key || /[=\0]/.test(key) || value.includes('\0')) throw new Error('INVALID_COMMAND_ENV');
   }
 }
-export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, options: OwnedOptions = {}): Promise<OwnedResult> {
+export async function spawnOwned(request: OwnedCommand, signal: AbortSignal | undefined, options: OwnedOptions & { helperPath: string }): Promise<OwnedResult> {
   if (process.platform !== 'win32') throw new Error('WINDOWS_REQUIRED');
   if (signal?.aborted) throw new Error('RUN_CANCELLED');
   assertOwnedCommand(request);
+  const helper = nativeHelper(options.helperPath);
   const timeout = Buffer.alloc(4); timeout.writeUInt32LE(request.timeoutMs);
   const environment = Object.entries(request.env).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase())).map(([key, value]) => `${key}=${value}`).join('\0') + '\0';
   const guarded = options.readLocks !== undefined;
@@ -85,7 +95,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
   const protocol = Buffer.concat([timeout, field(request.executable), field(windowsCommandLine(request.executable, request.args)), field(request.cwd), field(environment), ...guards]);
   if (protocol.length > 2_097_152) throw new Error('COMMAND_TOO_LARGE');
   return new Promise((resolveResult, reject) => {
-    const child = spawn(helper(options.helperPath), [...(guarded ? ['--guarded'] : []), ...(options.onStarted ? ['--report-start'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeCommandEnvironment() });
+    const child = spawn(helper, [...(guarded ? ['--guarded'] : []), ...(options.onStarted ? ['--report-start'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeCommandEnvironment() });
     if (options.onHelperSpawn) child.once('spawn', options.onHelperSpawn);
     const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false;
     const cancel = () => { child.stdin.end(); };

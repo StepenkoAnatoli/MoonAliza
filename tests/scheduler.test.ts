@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { InferenceScheduler, LeaseFence, type InferenceLease, type SchedulerOptions } from '../src/engine/scheduler';
 import { spawnOwned, safeCommandEnvironment, type OwnedResult } from '../src/tools/commands';
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
 
 function deferred<T = void>() { let resolve!: (value: T | PromiseLike<T>) => void; let reject!: (reason?: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 const schedulers: InferenceScheduler[] = [];
@@ -214,7 +215,7 @@ test('a real native-owned child and grandchild exit before a queued holder start
   };
   const first = caught(queue.run(async lease => {
     lease.assertCurrent();
-    running = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/tree.mjs'), path], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 10000, maxOutputBytes: 4096 }, AbortSignal.any([lease.signal, ownerStop.signal]));
+    running = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/tree.mjs'), path], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 10000, maxOutputBytes: 4096 }, AbortSignal.any([lease.signal, ownerStop.signal]), { helperPath });
     return running;
   }, { signal: controller.signal }));
   try {

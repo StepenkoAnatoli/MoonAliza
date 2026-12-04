@@ -38,7 +38,7 @@ export async function completeManagedOllama(session: ManagedOllamaSession, input
 export class ManagedOllamaProvider {
   private readonly runtime: ManagedOllamaRuntime;
   private readonly scheduler: InferenceScheduler;
-  constructor(private readonly resolveConfiguration: (lease: InferenceLease) => Promise<{ installation: RuntimeInstallation; configuration: ManagedConfiguration }>, options: { helperPath?: string } = {}) {
+  constructor(private readonly resolveConfiguration: (lease: InferenceLease) => Promise<{ installation: RuntimeInstallation; configuration: ManagedConfiguration }>, options: { helperPath: string }) {
     this.runtime = new ManagedOllamaRuntime(options.helperPath);
     this.scheduler = new InferenceScheduler({ stopRuntime: async () => { await this.runtime.stop(); } });
   }

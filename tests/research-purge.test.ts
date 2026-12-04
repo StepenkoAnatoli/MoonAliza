@@ -556,7 +556,7 @@ test.skipIf(!windows)('Windows: a retained ZIP the native helper holds open is P
   const w = await world(); job(w, 'done', 'cancelled'); const held = await plant(w, 'held');
   let outcome: string | undefined;
   const run = await spawnOwned({ executable: process.execPath, args: ['-e', 'process.exit(0)'], cwd: w.folder, env: safeCommandEnvironment(), timeoutMs: 30_000, maxOutputBytes: 8192 }, undefined, {
-    readLocks: [zip(w, held)], beforeStart: async () => { outcome = await refusal(purge(w, 'done')); },
+    helperPath: resolve('.build/native/MoonAlizaHost.exe'), readLocks: [zip(w, held)], beforeStart: async () => { outcome = await refusal(purge(w, 'done')); },
   });
   expect(run).toMatchObject({ status: 'exited', code: 0 });
   expect({ outcome, unlinks: w.unlinks.length, codes: w.codes }).toEqual({ outcome: 'PURGE_INCOMPLETE', unlinks: 2, codes: [expect.stringMatching(/^(EBUSY|EPERM)$/), expect.stringMatching(/^(EBUSY|EPERM)$/)] });
