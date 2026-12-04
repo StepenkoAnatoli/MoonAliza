@@ -121,7 +121,7 @@ Watch (`watchArgs`):
 | Exit 3, `HTTP` otherwise (408, 429, 5xx, other call, no status) | ambiguous, `KIT_HTTP_<n>` or `KIT_HTTP` |
 | Exit 3, any other code (`NETWORK`, `NO_RUN_ID`, `UNKNOWN`, `OTHER`, ...) | ambiguous, `KIT_<CODE>` |
 
-A `notDispatched` row (failure / cause) fails the job with that failure. Every ambiguous row fails the job as `REMOTE_STATE_UNKNOWN` with the given cause, because a remote run might exist. Only `notLaunched` can lead to another launch, and it is returned only when no child ran.
+A `notDispatched` row (failure / cause) fails the job with that failure. Every ambiguous row fails the job as `REMOTE_STATE_UNKNOWN` with the given cause, because a remote run might exist. Only `notLaunched` can lead to another launch, and it is returned only when no child ran. `spawnOwned` returns status `failed` only for a failure the helper reports before the child can run and before any reported start; a helper failure after a reported start comes back as `unknown`, so with the real helper that case reads `HELPER_UNKNOWN` here and in table B, and the "`failed`, started" rows guard other runners.
 
 The supervisor handles `notLaunched` this way: `HELD`, `ENGINE_UNAVAILABLE` and `STOPPED` wait 1 s and try again without counting. Other refusals count. After 3, the job fails with cause `NOT_STARTED` and failure `RESEARCH_KIT_UNAVAILABLE` (for `INSTALLATION_INVALID`), `COLLECTOR_CHANGED` (for `COLLECTOR_CHANGED`) or `DISPATCH_NOT_STARTED`.
 

@@ -44,6 +44,8 @@ export interface OwnedOptions {
   admissionTimeoutMs?: number;
   stopOnOutputLimit?: boolean;
 }
+/** The helper's failures before CreateProcessW, or before ResumeThread with the child terminated (native/host.cpp:101-150): no command ran. */
+const NOT_STARTED = new Set(['INVALID_MODE', 'INVALID_PROTOCOL', 'INVALID_REQUEST', 'INVALID_GUARDS', 'GUARD_FAILED', 'ADMISSION_CANCELLED', 'JOB_CREATE_FAILED', 'JOB_CONFIG_FAILED', 'PIPE_FAILED', 'STDIN_FAILED', 'HANDLE_LIST_FAILED', 'SPAWN_FAILED', 'JOB_ASSIGN_FAILED', 'PROCESS_IDENTITY_FAILED']);
 /** The launcher's signature, so a caller can take a test runner on hosts without the native helper. */
 export type OwnedRunner = (request: OwnedCommand, signal?: AbortSignal, options?: OwnedOptions) => Promise<OwnedResult>;
 /** The exact command line the helper passes to CreateProcessW. */
@@ -135,7 +137,12 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
           // signal: a stop this function made at the output limit is a truncation, unless the caller also cancelled.
           resolveResult({ ...base, status: 'exited', code: result.code, cancelled: result.cancelled && (!stoppedAtLimit || signal?.aborted === true), timedOut: result.timedOut }); return;
         }
-        if (result && typeof result === 'object' && 'status' in result && result.status === 'failed') { resolveResult({ ...base, status: 'failed' }); return; }
+        // `failed` means the command never ran. The helper also fails after the child ran (JOB_QUERY_FAILED), so a failure
+        // is `failed` only when the helper reports it before the child can run and no start was reported; else `unknown`.
+        if (result && typeof result === 'object' && 'status' in result && result.status === 'failed') {
+          const error = 'error' in result && typeof result.error === 'string' ? result.error : '';
+          resolveResult({ ...base, status: !reportedStart && NOT_STARTED.has(error) ? 'failed' : 'unknown' }); return;
+        }
       } catch { /* A dead helper has no trustworthy terminal state. */ }
       resolveResult({ ...base, status: 'unknown' });
     });
