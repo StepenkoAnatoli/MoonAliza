@@ -1,6 +1,6 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { InferenceLease } from '../engine/scheduler';
@@ -62,7 +62,8 @@ export class ManagedOllamaRuntime {
     const installation = InstallationSchema.parse(input);
     const paths = [installation.directory, installation.homeDirectory, installation.modelsDirectory].map(path => resolve(path).toLowerCase());
     for (let a = 0; a < paths.length; a++) for (let b = a + 1; b < paths.length; b++) {
-      const nested = (parent: string, child: string) => { const path = relative(parent, child); return !path || !path.startsWith('..') && !isAbsolute(path); };
+      // Outside only when the first segment is '..' or the path is on another root: a child named '..home' is inside.
+      const nested = (parent: string, child: string) => { const path = relative(parent, child); return !(path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)); };
       if (nested(paths[a]!, paths[b]!) || nested(paths[b]!, paths[a]!)) throw new Error('RUNTIME_STORAGE_OVERLAP');
     }
     let finishedPreparing!: () => void;
