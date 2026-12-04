@@ -20,7 +20,11 @@ try { await access(executable); } catch {
     await writeFile(archive, bytes);
   }
   if (createHash('sha256').update(bytes).digest('hex') !== checksum) throw new Error('Compiler checksum mismatch');
-  execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:MOONALIZA_ZIG_ARCHIVE -DestinationPath $env:MOONALIZA_TOOLCHAIN_DIR -Force'], { windowsHide: true, stdio: 'inherit', env: { ...process.env, MOONALIZA_ZIG_ARCHIVE: archive, MOONALIZA_TOOLCHAIN_DIR: directory } });
+  // Windows PowerShell 5.1 must load its own modules. A PowerShell 7 parent (CI runs steps in pwsh) sets PSModulePath to
+  // its own module folders; inherited, it makes 5.1 load PowerShell 7's Microsoft.PowerShell.Archive, which calls a .NET
+  // overload that .NET Framework lacks ("Cannot find an overload for ExtractToDirectory"). Without it, 5.1 uses its own.
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH'));
+  execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:MOONALIZA_ZIG_ARCHIVE -DestinationPath $env:MOONALIZA_TOOLCHAIN_DIR -Force'], { windowsHide: true, stdio: 'inherit', env: { ...environment, MOONALIZA_ZIG_ARCHIVE: archive, MOONALIZA_TOOLCHAIN_DIR: directory } });
 }
 await mkdir('.build/native', { recursive: true });
 execFileSync(executable, ['c++', 'native/host.cpp', 'native/hardware.cpp', 'native/connection.cpp', '-std=c++17', '-O2', '-target', 'x86_64-windows-gnu', '-municode', '-ladvapi32', '-liphlpapi', '-lws2_32', '-o', '.build/native/MoonAlizaHost.exe'], { windowsHide: true, stdio: 'inherit', env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(directory, 'zig-cache') } });
