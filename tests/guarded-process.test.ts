@@ -48,7 +48,9 @@ test('Stop during guarded admission prevents launch and releases its locks', asy
 test('an opted-in output bound stops the owned process rather than waiting for its timeout', async () => {
   const { root } = await fixture();
   const result = await spawnOwned({ ...request(root, ['-e', 'setInterval(()=>process.stdout.write("x".repeat(4096)),1)']), maxOutputBytes: 128 }, undefined, { stopOnOutputLimit: true });
-  expect(result).toMatchObject({ status: 'exited', truncated: true, cancelled: true, timedOut: false }); expect(Buffer.byteLength(result.output)).toBe(128);
+  // The helper reports this stop as cancelled (its control pipe ended), but no caller cancelled: it is a truncation, so the
+  // review's freeze and packaging retry once and end KIT_OUTPUT_LIMIT (research-review.md, Packaging step 3).
+  expect(result).toMatchObject({ status: 'exited', truncated: true, cancelled: false, timedOut: false }); expect(Buffer.byteLength(result.output)).toBe(128);
 });
 
 test('a stalled admission has a deadline and releases the file without launching', async () => {

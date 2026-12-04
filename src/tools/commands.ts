@@ -44,6 +44,8 @@ export interface OwnedOptions {
   admissionTimeoutMs?: number;
   stopOnOutputLimit?: boolean;
 }
+/** The helper's failures before CreateProcessW, or before ResumeThread with the child terminated (native/host.cpp:101-150): no command ran. */
+const NOT_STARTED = new Set(['INVALID_MODE', 'INVALID_PROTOCOL', 'INVALID_REQUEST', 'INVALID_GUARDS', 'GUARD_FAILED', 'ADMISSION_CANCELLED', 'JOB_CREATE_FAILED', 'JOB_CONFIG_FAILED', 'PIPE_FAILED', 'STDIN_FAILED', 'HANDLE_LIST_FAILED', 'SPAWN_FAILED', 'JOB_ASSIGN_FAILED', 'PROCESS_IDENTITY_FAILED']);
 /** The launcher's signature, so a caller can take a test runner on hosts without the native helper. */
 export type OwnedRunner = (request: OwnedCommand, signal?: AbortSignal, options?: OwnedOptions) => Promise<OwnedResult>;
 /** The exact command line the helper passes to CreateProcessW. */
@@ -81,7 +83,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
   if (protocol.length > 2_097_152) throw new Error('COMMAND_TOO_LARGE');
   return new Promise((resolveResult, reject) => {
     const child = spawn(helper(options.helperPath), [...(guarded ? ['--guarded'] : []), ...(options.onStarted ? ['--report-start'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeCommandEnvironment() });
-    const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false;
+    const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false; let stoppedAtLimit = false;
     const cancel = () => { child.stdin.end(); };
     // A stalled verifier must not hold file locks indefinitely, even before launch.
     const admissionTimer = guarded ? setTimeout(() => { admissionTimedOut = true; cancel(); }, Math.min(admissionMs, request.timeoutMs)) : undefined;
@@ -90,7 +92,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
     child.stdout.on('data', (chunk: Buffer) => {
       const keep = Math.min(chunk.length, request.maxOutputBytes - size);
       if (keep > 0) { chunks.push(chunk.subarray(0, keep)); size += keep; }
-      if (keep < chunk.length) { truncated = true; if (options.stopOnOutputLimit) cancel(); }
+      if (keep < chunk.length) { truncated = true; if (options.stopOnOutputLimit) { stoppedAtLimit = true; cancel(); } }
     });
     child.stderr.on('data', (bytes: Buffer) => {
       metadataBytes += bytes.length;
@@ -131,9 +133,16 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
         if (invalidMetadata) throw new Error('INVALID_NATIVE_RESPONSE');
         const result: unknown = JSON.parse(metadata.trim());
         if (result && typeof result === 'object' && 'status' in result && result.status === 'exited' && 'code' in result && typeof result.code === 'number' && 'cancelled' in result && typeof result.cancelled === 'boolean' && 'timedOut' in result && typeof result.timedOut === 'boolean') {
-          resolveResult({ ...base, status: 'exited', code: result.code, cancelled: result.cancelled, timedOut: result.timedOut }); return;
+          // The helper reports any end of its control pipe as cancelled (native/host.cpp:156). `cancelled` is the caller's
+          // signal: a stop this function made at the output limit is a truncation, unless the caller also cancelled.
+          resolveResult({ ...base, status: 'exited', code: result.code, cancelled: result.cancelled && (!stoppedAtLimit || signal?.aborted === true), timedOut: result.timedOut }); return;
         }
-        if (result && typeof result === 'object' && 'status' in result && result.status === 'failed') { resolveResult({ ...base, status: 'failed' }); return; }
+        // `failed` means the command never ran. The helper also fails after the child ran (JOB_QUERY_FAILED), so a failure
+        // is `failed` only when the helper reports it before the child can run and no start was reported; else `unknown`.
+        if (result && typeof result === 'object' && 'status' in result && result.status === 'failed') {
+          const error = 'error' in result && typeof result.error === 'string' ? result.error : '';
+          resolveResult({ ...base, status: !reportedStart && NOT_STARTED.has(error) ? 'failed' : 'unknown' }); return;
+        }
       } catch { /* A dead helper has no trustworthy terminal state. */ }
       resolveResult({ ...base, status: 'unknown' });
     });

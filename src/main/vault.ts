@@ -180,17 +180,48 @@ export class Vault {
     });
   }
 
-  async redact(text: string): Promise<string> {
+  /**
+   * Replaces every saved value in `text`. With `truncated`, `text` is only the start of a longer output (a byte limit
+   * cut it): a saved value that begins before the cut and runs past it would survive as an unmatched prefix, so the text
+   * is first cut back to where that value begins (see `cutBeforeSplitValue`).
+   */
+  async redact(text: string, options: { truncated?: boolean } = {}): Promise<string> {
     const values: string[] = [];
     for (const [ref, entry] of Object.entries(this.index.entries)) {
       if (entry.state === 'tombstoned') continue;
       try { values.push(this.cryptor.decryptString(await readFile(this.secretPath(ref)))); }
       catch { throw new Error('REDACTION_UNAVAILABLE'); }
     }
-    let result = text;
+    let result = options.truncated ? cutBeforeSplitValue(text, values.filter(Boolean)) : text;
     for (const value of values.filter(Boolean).sort((a, b) => b.length - a.length)) {
       result = result.split(value).join('[redacted]');
     }
     return result;
   }
+}
+
+/**
+ * The longest start of a cut `text` that no saved value runs past. A cut inside a value leaves a proper prefix of it at
+ * the end, which exact-value redaction cannot match, so the text goes back to the earliest start from which the rest is
+ * such a prefix (with the U+FFFD that a cut inside a multi-byte character leaves after it). Going back can split a
+ * complete value that began earlier: the end then moves to that value's start, until no value crosses it.
+ */
+function cutBeforeSplitValue(text: string, values: readonly string[]): string {
+  const kept = text.replace(/�+$/, '');
+  let end = kept.length;
+  for (const value of values) {
+    // Only a start within value.length - 1 of the end can begin a value that runs past it; the first match is the earliest.
+    for (let at = kept.indexOf(value[0]!, Math.max(0, kept.length - value.length + 1)); at >= 0 && at < end; at = kept.indexOf(value[0]!, at + 1)) {
+      if (value.startsWith(kept.slice(at))) { end = at; break; }
+    }
+  }
+  if (end === kept.length) return text;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const value of values) {
+      const at = kept.indexOf(value, Math.max(0, end - value.length + 1));
+      if (at >= 0 && at < end) { end = at; moved = true; }
+    }
+  }
+  return kept.slice(0, end);
 }

@@ -76,7 +76,7 @@ if (ownsInstance) void app.whenReady().then(async () => {
       return result;
     },
     execute: (request, signal) => spawnOwned(request, signal, { helperPath }),
-    redact: text => vault.redact(text),
+    redact: (text, options) => vault.redact(text, options),
   });
   function commandSignal(runId: string, epoch: string) {
     const capability = active.get(runId);

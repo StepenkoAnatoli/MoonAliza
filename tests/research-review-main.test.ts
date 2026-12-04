@@ -7,7 +7,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { crc32 } from 'node:zlib';
 import provenance from './fixtures/research-kit/provenance.json';
 import { ResearchKit } from '../src/adapters/research-kit/adapter';
-import type { OwnedCommand, OwnedOptions, OwnedResult, OwnedRunner } from '../src/tools/commands';
+import { spawnOwned, type OwnedCommand, type OwnedOptions, type OwnedResult, type OwnedRunner } from '../src/tools/commands';
 import { Store } from '../src/engine/store';
 import { ResearchJobs, researchDto } from '../src/engine/research';
 import type { Control } from '../src/engine/control';
@@ -15,6 +15,7 @@ import { ReviewSupervisor, type ReviewKit } from '../src/main/review';
 import type { Binding, Result } from '../src/adapters/research-kit/contracts';
 import { readPackage, reviewDigest, treeInventory } from '../src/main/review-workspace';
 import { RunSchema, type Research, type RunEvent } from '../src/shared';
+import { installHelperDouble, removeHelperDouble, tick } from './fixtures/helper-double';
 
 // Main's half of the research review (spec "Starting a review", "Kit tools during the review", "Packaging", "Recovery"),
 // against the real Store and ResearchJobs, the real ResearchKit adapter and the real pinned kit run with node. Only the
@@ -40,7 +41,7 @@ interface Hooks {
   /** After the check passed, while the child "runs". */
   whileRunning?(request: OwnedCommand, kind: Kind, signal?: AbortSignal): Promise<void> | void;
   /** A substitute result instead of running the child. */
-  fake?(request: OwnedCommand, kind: Kind): Promise<OwnedResult | undefined> | OwnedResult | undefined;
+  fake?(request: OwnedCommand, kind: Kind, signal: AbortSignal | undefined, options: OwnedOptions): Promise<OwnedResult | undefined> | OwnedResult | undefined;
 }
 interface Seen { request: OwnedCommand; options: OwnedOptions; kind: Kind }
 
@@ -54,7 +55,7 @@ function runner(seen: Seen[], hooks: Hooks): OwnedRunner {
     options.onStarted?.({ pid: 4242, createdAt: '1' });
     await hooks.whileRunning?.(request, kind, signal);
     if (signal?.aborted) return { status: 'exited', code: 1, output: '', truncated: false, cancelled: true, timedOut: false };
-    const fake = await hooks.fake?.(request, kind); if (fake) return fake;
+    const fake = await hooks.fake?.(request, kind, signal, options); if (fake) return fake;
     const held = await lockedState(options.readLocks ?? []);
     const result = await new Promise<OwnedResult>(done => execFile(request.executable, request.args, { cwd: request.cwd, env: request.env, timeout: request.timeoutMs, maxBuffer: request.maxOutputBytes, encoding: 'utf8', signal }, (error, stdout) => {
       const failure = error as (NodeJS.ErrnoException & { killed?: boolean; code?: number | string }) | null;
@@ -219,7 +220,7 @@ beforeAll(async () => {
  * body had passed (S9-CI-1). On Linux the same cleanup takes 46 ms.
  */
 const HOOK_TIMEOUT = 60_000;
-afterEach(async () => { for (const h of harnesses.splice(0)) { await h.review.close(); await h.kit.close(); h.store.close(); } }, HOOK_TIMEOUT);
+afterEach(async () => { removeHelperDouble(); for (const h of harnesses.splice(0)) { await h.review.close(); await h.kit.close(); h.store.close(); } }, HOOK_TIMEOUT);
 afterAll(async () => {
   delete process.env.MOONALIZA_TEST_SENTINEL;
   if (root) { const rel = relative(resolve(tmpdir()), root); if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('UNSAFE_TEST_CLEANUP'); await rm(root, { recursive: true, force: true }); }
@@ -430,6 +431,48 @@ test('a create that times out twice ends REVIEW_PACKAGING_FAILED / OWNED_TIMEOUT
   expect(await until(h, settled)).toMatchObject({ status: 'not_ready', failure: 'REVIEW_PACKAGING_FAILED' });
   expect(h.store.researchEvents(h.id).events.at(-1)).toMatchObject({ cause: 'OWNED_TIMEOUT' });
   expect(h.seen.filter(s => s.kind === 'create')).toHaveLength(2);
+}, 180000);
+
+/**
+ * What the real spawnOwned returns for a kit child that prints past its output bound. The helper is the in-process double
+ * (tests/fixtures/helper-double.ts) after native/host.cpp: it relays the output until its control pipe ends (:155-156),
+ * then ends the job and reports `cancelled` for any end of that pipe (:172, :179). Only the double is installed, and only
+ * for this child; its read locks are the runner's (the double takes none).
+ */
+async function overflowing(request: OwnedCommand, signal: AbortSignal | undefined, options: OwnedOptions): Promise<OwnedResult> {
+  installHelperDouble(async helper => {
+    for (let written = 0; written < request.maxOutputBytes + 8192 && !helper.controlClosed; written += 4096) { helper.write('x'.repeat(4096)); await tick(); }
+    helper.record({ status: 'exited', code: 1, cancelled: helper.controlClosed, timedOut: false }); helper.exit();
+  });
+  try { return await spawnOwned(request, signal, { helperPath: 'C:\\app\\MoonAlizaHost.exe', stopOnOutputLimit: options.stopOnOutputLimit }); }
+  finally { removeHelperDouble(); }
+}
+
+test('a create that spawnOwned stops at its output bound gets exactly one more attempt, then REVIEW_PACKAGING_FAILED / KIT_OUTPUT_LIMIT', async () => {
+  // research-review.md, Packaging step 3: truncation is one more attempt, then KIT_OUTPUT_LIMIT. The stop is spawnOwned's own
+  // (stopOnOutputLimit), not the supervisor's: reported as cancelled, packaging would relaunch create without end.
+  const h = await harness();
+  await begin(h); await rewriteFinding(h); await draftAndAnswer(h);
+  h.hooks.fake = (request, kind, signal, options) => (kind === 'create' ? overflowing(request, signal, options) : undefined);
+  finish(h);
+  expect(await until(h, settled)).toMatchObject({ status: 'not_ready', failure: 'REVIEW_PACKAGING_FAILED' });
+  expect(h.store.researchEvents(h.id).events.at(-1)).toMatchObject({ cause: 'KIT_OUTPUT_LIMIT' });
+  const creates = h.seen.filter(s => s.kind === 'create');
+  expect(creates).toHaveLength(2);
+  for (const create of creates) { expect(create.options.stopOnOutputLimit).toBe(true); expect(create.request.maxOutputBytes).toBe(64 * 1024); }
+}, 180000);
+
+test('the freeze: a preflight that spawnOwned stops at its output bound gets exactly one more attempt, then REVIEW_PACKAGING_FAILED / KIT_OUTPUT_LIMIT', async () => {
+  const h = await harness();
+  await begin(h); await rewriteFinding(h); await draftAndAnswer(h);
+  const preflights: Seen[] = [];
+  h.hooks.fake = (request, kind, signal, options) => { if (kind !== 'preflight') return undefined; preflights.push({ request, options, kind }); return overflowing(request, signal, options); };
+  finish(h);
+  expect(await until(h, settled)).toMatchObject({ status: 'not_ready', failure: 'REVIEW_PACKAGING_FAILED' });
+  expect(h.store.researchEvents(h.id).events.at(-1)).toMatchObject({ cause: 'KIT_OUTPUT_LIMIT' });
+  expect(preflights).toHaveLength(2);
+  for (const preflight of preflights) { expect(preflight.options.stopOnOutputLimit).toBe(true); expect(preflight.request.maxOutputBytes).toBe(256 * 1024); }
+  expect(h.seen.filter(s => s.kind === 'create')).toHaveLength(0);
 }, 180000);
 
 test('cancel during packaging stops the create child and main records cancelled / REVIEW_CANCELLED', async () => {
