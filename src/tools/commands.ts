@@ -38,6 +38,11 @@ export async function inspectProjectPath(path: string, options: { helperPath?: s
 export interface OwnedOptions {
   helperPath?: string;
   onStarted?: (identity: OwnedIdentity) => void;
+  /**
+   * Called when the helper process exists (Node's 'spawn' event, which comes before any output). A rejection before
+   * this call means no helper process ever existed, so nothing ran and there is no exit to confirm.
+   */
+  onHelperSpawn?: () => void;
   readLocks?: string[];
   beforeStart?: () => Promise<void>;
   /** Bounds the guarded pre-start step (locks, beforeStart) on its own; at most, and by default, the command timeout. */
@@ -81,6 +86,7 @@ export async function spawnOwned(request: OwnedCommand, signal?: AbortSignal, op
   if (protocol.length > 2_097_152) throw new Error('COMMAND_TOO_LARGE');
   return new Promise((resolveResult, reject) => {
     const child = spawn(helper(options.helperPath), [...(guarded ? ['--guarded'] : []), ...(options.onStarted ? ['--report-start'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeCommandEnvironment() });
+    if (options.onHelperSpawn) child.once('spawn', options.onHelperSpawn);
     const chunks: Buffer[] = []; let size = 0; let truncated = false; let metadata = ''; let metadataBytes = 0; let reportedStart = false; let reportedLocks = false; let invalidMetadata = false; let closed = false; let admissionError: unknown; let admissionTimedOut = false;
     const cancel = () => { child.stdin.end(); };
     // A stalled verifier must not hold file locks indefinitely, even before launch.
