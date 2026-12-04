@@ -1,11 +1,11 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { InferenceLease } from '../engine/scheduler';
 import { readBoundedJson, type Fetcher } from '../main/inference';
-import { safeCommandEnvironment, spawnOwned, type OwnedIdentity, type OwnedResult } from '../tools/commands';
+import { nativeHelper, safeCommandEnvironment, spawnOwned, type OwnedIdentity, type OwnedResult } from '../tools/commands';
 import { hashFile, privateDirectory, safeArtifactPath } from './artifact-files';
 import { ownedLoopbackFetcher } from './owned-transport';
 import { clearModelMetadata } from './model-store';
@@ -53,20 +53,22 @@ export async function runtimeJson(session: ManagedOllamaSession, path: string, i
 
 /** Main-owned process controller. Installation identities must come from verified application metadata. */
 export class ManagedOllamaRuntime {
-  private current?: { stop: AbortController; result?: Promise<OwnedResult>; exited: boolean; prepared: Promise<void> };
+  private current?: { stop: AbortController; result?: Promise<OwnedResult>; helperSpawned: boolean; exited: boolean; prepared: Promise<void> };
   private fault?: Error;
-  constructor(private readonly helperPath?: string) {}
+  /** `helperPath` is the app's own native helper (absolute); there is no working-directory default. */
+  constructor(private readonly helperPath: string) { nativeHelper(helperPath); }
 
   async start(input: RuntimeInstallation, lease: InferenceLease): Promise<ManagedOllamaSession> {
     lease.assertCurrent(); if (this.fault) throw this.fault; if (this.current) throw new Error('RUNTIME_BUSY');
     const installation = InstallationSchema.parse(input);
     const paths = [installation.directory, installation.homeDirectory, installation.modelsDirectory].map(path => resolve(path).toLowerCase());
     for (let a = 0; a < paths.length; a++) for (let b = a + 1; b < paths.length; b++) {
-      const nested = (parent: string, child: string) => { const path = relative(parent, child); return !path || !path.startsWith('..') && !isAbsolute(path); };
+      // Outside only when the first segment is '..' or the path is on another root: a child named '..home' is inside.
+      const nested = (parent: string, child: string) => { const path = relative(parent, child); return !(path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)); };
       if (nested(paths[a]!, paths[b]!) || nested(paths[b]!, paths[a]!)) throw new Error('RUNTIME_STORAGE_OVERLAP');
     }
     let finishedPreparing!: () => void;
-    const state = { stop: new AbortController(), result: undefined as Promise<OwnedResult> | undefined, exited: false, prepared: new Promise<void>(done => { finishedPreparing = done; }) }; this.current = state;
+    const state = { stop: new AbortController(), result: undefined as Promise<OwnedResult> | undefined, helperSpawned: false, exited: false, prepared: new Promise<void>(done => { finishedPreparing = done; }) }; this.current = state;
     const startup = AbortSignal.any([lease.signal, state.stop.signal, AbortSignal.timeout(60000)]);
     const abortStartup = () => state.stop.abort(); startup.addEventListener('abort', abortStartup, { once: true });
     try {
@@ -79,8 +81,8 @@ export class ManagedOllamaRuntime {
       const env = { ...Object.fromEntries(Object.entries(safeCommandEnvironment()).filter(([key]) => !overridden.has(key.toLowerCase()))), ...extra };
       let started!: (identity: OwnedIdentity) => void; let failed!: (error: Error) => void;
       const identity = new Promise<OwnedIdentity>((done, reject) => { started = done; failed = reject; });
-      state.result = spawnOwned({ executable: join(installation.directory, installation.executable), args: ['serve'], cwd: installation.directory, env, timeoutMs: 300000, maxOutputBytes: 32768 }, AbortSignal.any([lease.signal, state.stop.signal]), { helperPath: this.helperPath, onStarted: started });
-      void state.result.then(() => { state.exited = true; failed(new Error('RUNTIME_EXITED')); }, () => { state.exited = true; failed(new Error('RUNTIME_STARTUP_FAILED')); });
+      state.result = spawnOwned({ executable: join(installation.directory, installation.executable), args: ['serve'], cwd: installation.directory, env, timeoutMs: 300000, maxOutputBytes: 32768 }, AbortSignal.any([lease.signal, state.stop.signal]), { helperPath: this.helperPath, onStarted: started, onHelperSpawn: () => { state.helperSpawned = true; } });
+      void state.result.then(() => { state.exited = true; failed(new Error('RUNTIME_EXITED')); }, cause => { state.exited = true; failed(new Error('RUNTIME_STARTUP_FAILED', { cause })); });
       const owner = await identity;
       const assertCurrent = () => { lease.assertCurrent(); startup.throwIfAborted(); if (state.exited || this.current !== state) throw new Error('RUNTIME_EXITED'); };
       // The startup deadline is only for readiness; ongoing requests use the lease and process lifetime.
@@ -109,7 +111,8 @@ export class ManagedOllamaRuntime {
     state.stop.abort();
     try {
       await state.prepared;
-      const result = state.result ? await state.result : null;
+      // A launch that failed before its helper process existed ran nothing, so there is no exit to confirm.
+      const result = state.result ? await state.result.catch((error: unknown) => { if (state.helperSpawned) throw error; return null; }) : null;
       if (result && result.status !== 'exited') throw new Error('RUNTIME_STOP_UNCONFIRMED');
       if (this.current === state) this.current = undefined;
       return result;

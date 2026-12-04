@@ -4,7 +4,7 @@ import type { Fetcher } from '../main/inference';
 import { inspectOwnedConnection, OwnedIdentitySchema, type OwnedIdentity } from '../tools/commands';
 
 /** Trusted-main transport. Authenticate the established socket before admitting any HTTP bytes. */
-export function ownedLoopbackFetcher(identity: OwnedIdentity, port: number, options: { assertCurrent(): void; helperPath?: string }): Fetcher {
+export function ownedLoopbackFetcher(identity: OwnedIdentity, port: number, options: { assertCurrent(): void; helperPath: string }): Fetcher {
   const owner = Object.freeze(OwnedIdentitySchema.parse(identity));
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('INVALID_CONNECTION');
   const origin = new URL(`http://127.0.0.1:${port}`).origin;

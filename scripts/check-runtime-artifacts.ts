@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { downloadArtifact } from '../src/models/download';
 import { extractRuntimeArchive } from '../src/models/archive';
@@ -22,7 +23,9 @@ const runtime = join(scratch, 'runtime'); const home = join(scratch, 'home'); co
 const powershell = join(process.env.SystemRoot ?? 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
 const report: Record<string, unknown> = { checkedAt: new Date().toISOString(), version: '0.34.4', archiveSha256: artifact.sha256, archiveBytes: artifact.sizeBytes, inferencePerformed: false, modelQualification: 'not-performed' };
 let terminal: OwnedResult | undefined; let port: number | undefined;
-const owner = new ManagedOllamaRuntime(); const started = Date.now();
+// This checkout's own helper (npm run native:build), never one found through the working directory.
+const helperPath = fileURLToPath(new URL('../.build/native/MoonAlizaHost.exe', import.meta.url));
+const owner = new ManagedOllamaRuntime(helperPath); const started = Date.now();
 const scheduler = new InferenceScheduler({ stopRuntime: async () => {
   const stopped = await owner.stop();
   if (stopped) {

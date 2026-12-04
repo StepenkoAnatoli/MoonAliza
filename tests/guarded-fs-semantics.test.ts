@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, trunc
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnOwned, safeCommandEnvironment } from '../src/tools/commands';
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
 
 // Day-one checks from docs/research/2026-10-03-windows-file-semantics/research/BRIEF.md ("Decision",
 // "First build step"). They exercise NTFS share modes and MoveFileExW through the native helper and
@@ -33,7 +34,7 @@ async function attempt(operation: () => Promise<unknown>): Promise<string> {
 async function withGuards(root: string, file: string, whileGuarded: () => Promise<void>) {
   let admitted = false;
   const result = await spawnOwned({ executable: process.execPath, args: ['-e', 'process.exit(0)'], cwd: root, env: safeCommandEnvironment(), timeoutMs: 10_000, maxOutputBytes: 8192 }, undefined, {
-    readLocks: [file], beforeStart: async () => { admitted = true; await whileGuarded(); },
+    helperPath, readLocks: [file], beforeStart: async () => { admitted = true; await whileGuarded(); },
   });
   expect(admitted).toBe(true); expect(result).toMatchObject({ status: 'exited', code: 0 });
 }

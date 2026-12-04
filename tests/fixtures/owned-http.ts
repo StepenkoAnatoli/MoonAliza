@@ -4,10 +4,13 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawnOwned, safeCommandEnvironment, type OwnedIdentity } from '../../src/tools/commands';
 
+/** The repository's built native helper; the fixture's owner and the transport's proof both use it. */
+export const helperPath = resolve('.build/native/MoonAlizaHost.exe');
+
 export async function ownedHttpFixture() {
   const directory = await mkdtemp(join(tmpdir(), 'moonaliza-owned-http-')); const file = join(directory, 'ready.json'); const body = join(directory, 'body');
   const stop = new AbortController(); let identity: OwnedIdentity | undefined;
-  const result = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/http-owner.mjs'), file, body], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 15000, maxOutputBytes: 4096 }, stop.signal, { onStarted: value => { identity = value; } });
+  const result = spawnOwned({ executable: process.execPath, args: [resolve('tests/fixtures/processes/http-owner.mjs'), file, body], cwd: directory, env: safeCommandEnvironment(), timeoutMs: 15000, maxOutputBytes: 4096 }, stop.signal, { helperPath, onStarted: value => { identity = value; } });
   void result.catch(() => {});
   // The directory is deleted even when the owned process fails; that failure is still reported.
   const close = async () => {

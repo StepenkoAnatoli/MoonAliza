@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { normalizeBytes, normalizeHardware, probeHardware } from '../src/models/hardware';
 
@@ -33,7 +34,7 @@ test('native failures remain explicit without exposing process errors', async ()
   expect(JSON.stringify(result)).not.toContain('Z:');
 });
 test('real Windows probe returns host RAM and preserves unsupported telemetry as unknown', async () => {
-  const result = await probeHardware({ runtimeIdentity: 'native-test' });
+  const result = await probeHardware({ helperPath: resolve('.build/native/MoonAlizaHost.exe'), runtimeIdentity: 'native-test' });
   expect(result.hardware?.totalRamBytes).toBeGreaterThan(0);
   expect(result.hardware?.cpu.logicalProcessors).toBeGreaterThan(0);
   expect(result.hardware?.fingerprint).toMatch(/^[a-f0-9]{64}$/);

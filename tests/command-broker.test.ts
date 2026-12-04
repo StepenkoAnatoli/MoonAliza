@@ -1,10 +1,13 @@
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { CommandBroker, type CommandContext } from '../src/main/commands';
 import { canonicalHash } from '../src/engine/policy';
-import { safeCommandEnvironment, spawnOwned } from '../src/tools/commands';
+import { safeCommandEnvironment, spawnOwned, type OwnedCommand } from '../src/tools/commands';
+
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
+const execute = (request: OwnedCommand, signal: AbortSignal) => spawnOwned(request, signal, { helperPath });
 
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
@@ -17,7 +20,7 @@ async function fixture() {
   };
   let dispatched = 0;
   let admitted!: () => void; const started = new Promise<void>(resolve => { admitted = resolve; });
-  const broker = new CommandBroker({ context: async () => context, environment: { ...safeCommandEnvironment(), PATH: dirname(process.execPath), OPENAI_API_KEY: 'must-not-leak' }, protectedRoots: [], execute: async (request, signal) => { dispatched++; admitted(); return spawnOwned(request, signal); }, redact: async text => text });
+  const broker = new CommandBroker({ context: async () => context, environment: { ...safeCommandEnvironment(), PATH: dirname(process.execPath), OPENAI_API_KEY: 'must-not-leak' }, protectedRoots: [], execute: async (request, signal) => { dispatched++; admitted(); return execute(request, signal); }, redact: async text => text });
   return { root, project, context, broker, started, dispatched: () => dispatched };
 }
 function approve(f: Awaited<ReturnType<typeof fixture>>, input: unknown) {
@@ -58,7 +61,7 @@ test('modes, revoked trust, escaping cwd and project PATH executable shadowing f
   await expect(f.broker.prepare('r', { program: 'node', args: [] }, signal)).rejects.toThrow('PROJECT_UNTRUSTED');
   f.context.project.trusted = true;
   await writeFile(join(f.project, 'node.exe'), 'fake');
-  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: f.project }, protectedRoots: [], execute: spawnOwned, redact: async text => text });
+  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: f.project }, protectedRoots: [], execute, redact: async text => text });
   await expect(broker.prepare('r', { program: 'node', args: [] }, signal)).rejects.toThrow('COMMAND_UNAVAILABLE');
 });
 test('Stop waits for native command termination and timeouts remain explicit', async () => {
@@ -102,17 +105,17 @@ test('canonical executable resolution cannot bypass project and protected-root e
   const f = await fixture(); const alias = join(f.root, 'project-alias'); await symlink(f.project, alias, 'junction');
   await writeFile(join(f.project, 'node.exe'), 'project executable'); f.context.project.rootPath = alias;
   const signal = new AbortController().signal;
-  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: alias }, protectedRoots: [], execute: spawnOwned, redact: async text => text });
+  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: alias }, protectedRoots: [], execute, redact: async text => text });
   await expect(broker.prepare('r', { program: 'node', args: [] }, signal)).rejects.toThrow('COMMAND_UNAVAILABLE');
   const outside = join(f.root, 'protected'); await mkdir(outside); await writeFile(join(outside, 'node.exe'), 'protected executable');
   const protectedAlias = join(f.root, 'protected-alias'); await symlink(outside, protectedAlias, 'junction');
-  const protectedBroker = new CommandBroker({ context: async () => f.context, environment: { PATH: outside }, protectedRoots: [protectedAlias], execute: spawnOwned, redact: async text => text });
+  const protectedBroker = new CommandBroker({ context: async () => f.context, environment: { PATH: outside }, protectedRoots: [protectedAlias], execute, redact: async text => text });
   await expect(protectedBroker.prepare('r', { program: 'node', args: [] }, signal)).rejects.toThrow('COMMAND_UNAVAILABLE');
 });
 
 test('working-directory protection compares canonical ancestors of protected aliases', async () => {
   const f = await fixture(); const alias = join(f.root, 'protected-alias'); await symlink(f.project, alias, 'junction');
-  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: dirname(process.execPath) }, protectedRoots: [alias], execute: spawnOwned, redact: async text => text });
+  const broker = new CommandBroker({ context: async () => f.context, environment: { PATH: dirname(process.execPath) }, protectedRoots: [alias], execute, redact: async text => text });
   await expect(broker.prepare('r', { program: 'node', args: [] }, new AbortController().signal)).rejects.toThrow('PATH_OUTSIDE_PROJECT');
 });
 test('redaction expansion and control characters cannot exceed private reply or event bounds', async () => {

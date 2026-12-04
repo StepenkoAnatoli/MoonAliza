@@ -10,6 +10,8 @@ import { ManagedOllamaRuntime } from '../src/models/managed-ollama';
 import { completeManagedOllama, ManagedOllamaProvider } from '../src/models/managed-provider';
 import { InferenceScheduler } from '../src/engine/scheduler';
 
+const helperPath = resolve('.build/native/MoonAlizaHost.exe');
+
 function expectExited(pid: number) {
   let failure: unknown;
   try { process.kill(pid, 0); } catch (error) { failure = error; }
@@ -33,7 +35,7 @@ async function fixture(mode = 'normal') {
   await writeFile(join(directory, 'fixture.json'), JSON.stringify({ mode }));
   const files = await Promise.all(['ollama.exe', 'serve', 'fixture.json'].map(async path => ({ path, ...await hashFile(join(directory, path), 128 * 1024 ** 2) })));
   const installation = { directory, executable: 'ollama.exe', files, version: 'fixture-v1', homeDirectory: join(root, 'home'), modelsDirectory: join(root, 'models') };
-  const owner = new ManagedOllamaRuntime(); const scheduler = new InferenceScheduler({ stopRuntime: async () => { await owner.stop(); } });
+  const owner = new ManagedOllamaRuntime(helperPath); const scheduler = new InferenceScheduler({ stopRuntime: async () => { await owner.stop(); } });
   const requests = async () => (await readFile(join(root, 'home', 'requests.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const entry = { root, scheduler }; open.add(entry);
   return { root, installation, owner, scheduler, requests, close: async () => {
@@ -149,7 +151,7 @@ test('a changed loaded configuration prevents returning pending model tool calls
 
 test('the provider facade resolves configuration under one lease and cleans up between queued completions', async () => {
   const f = await fixture(); let resolutions = 0;
-  const provider = new ManagedOllamaProvider(async lease => { lease.assertCurrent(); resolutions++; return { installation: f.installation, configuration }; });
+  const provider = new ManagedOllamaProvider(async lease => { lease.assertCurrent(); resolutions++; return { installation: f.installation, configuration }; }, { helperPath });
   try {
     const results = await Promise.all([provider.complete(messages, { tools }), provider.complete(messages, { tools })]);
     expect(results.map(result => result.outcome)).toEqual(['tool_calls', 'tool_calls']); expect(resolutions).toBe(2);
