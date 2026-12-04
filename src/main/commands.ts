@@ -19,7 +19,8 @@ interface Dependencies {
   context(runId: string, operationId?: string): Promise<CommandContext>;
   environment: NodeJS.ProcessEnv; protectedRoots: string[];
   execute(command: OwnedCommand, signal: AbortSignal): Promise<OwnedResult>;
-  redact(text: string): Promise<string>;
+  /** `truncated`: the text is the start of a longer output, so a saved value may run past its end (Vault.redact). */
+  redact(text: string, options?: { truncated?: boolean }): Promise<string>;
 }
 const within = (root: string, target: string) => { const path = relative(root, target); return !path || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)); };
 async function digest(path: string) {
@@ -49,7 +50,8 @@ export class CommandBroker {
   private readonly consumed = new Set<string>();
   constructor(private readonly host: Dependencies) {}
   private async publicResult(result: OwnedResult): Promise<OwnedResult> {
-    const redacted = await this.host.redact(result.output);
+    // The runner already cut the output at its byte limit: a saved value split by that cut is removed, not just matched.
+    const redacted = await this.host.redact(result.output, { truncated: result.truncated });
     const bytes = Buffer.from(redacted); let output = redacted; let truncated = result.truncated;
     if (bytes.length > 60000) { output = bytes.subarray(0, 60000).toString('utf8'); truncated = true; }
     // A cut UTF-8 sequence may expand to a replacement character. Also account
