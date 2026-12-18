@@ -1,0 +1,10 @@
+[
+  {"id":"empty","prompt":"In JavaScript, return the JSON value of (0 ?? 9) + (0 || 9).","answer":9},
+  {"id":"range","prompt":"Half-open ranges [2,5) and [5,8) share how many integer indices? Return one JSON number.","answer":0},
+  {"id":"stable","prompt":"Stable sort records [a:2,b:1,c:2,d:1] by ascending integer value. Return a JSON array containing only their keys.","answer":["b","d","a","c"]},
+  {"id":"filter","prompt":"Start with [1,2,3,4,5]. Remove even entries, double the rest and drop the first result. Return a JSON array.","answer":[6,10]},
+  {"id":"scope","prompt":"Ask and Plan are available. Build requires a trusted workspace. Research is disabled. A conversation has no workspace. Return all available modes as a JSON array in alphabetical order.","answer":["Ask","Plan"]},
+  {"id":"reserve","prompt":"A PC has 20 GiB RAM with 6 GiB currently available. Reserve the larger of 2 GiB or 15 percent of total. How many GiB are left from available RAM? Return one JSON number.","answer":3},
+  {"id":"missing","prompt":"Free GPU memory is missing. Only known free memory counts. Dedicated capacity is 8 GiB. Can a 2 GiB GPU allocation be confirmed to fit? Return one JSON boolean.","answer":false},
+  {"id":"stale","prompt":"Choose a single state string from ready, probe, unavailable. A CPU candidate has a valid lab record and sufficient headroom for probing. Its only machine record is 31 days old. Machine records expire after 30 days. Return the state as a JSON string.","answer":"probe"}
+]
